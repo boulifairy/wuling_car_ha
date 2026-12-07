@@ -103,6 +103,11 @@ def _canonical_path(url: str) -> str:
     return "/" + path
 
 
+def _action_of(url: str) -> str:
+    """取 URL 末段作为动作名（doorLock / window / tailgate …），用于日志关联。"""
+    return url.rstrip("/").rsplit("/", 1)[-1]
+
+
 # ---------------------------------------------------------------- 客户端
 
 class WulingAPI:
@@ -243,6 +248,13 @@ class WulingAPI:
             except requests.RequestException as e:
                 raise CannotConnect(str(e)) from e
 
+            # 留痕 HTTP 状态与原始响应（密文 sd，不含明文敏感信息），便于定位
+            # 控车指令是路径/字段不被识别，还是被车端条件拒绝。
+            _LOGGER.debug(
+                "接口响应 %s：HTTP %s，原文 %s",
+                _action_of(url), r.status_code, r.text[:200],
+            )
+
             if not r.text.strip():
                 raise CannotConnect("响应体为空")
             try:
@@ -255,6 +267,11 @@ class WulingAPI:
                     raise CannotConnect(f"无法解析响应：{r.text[:120]}")
 
             code = str(data.get("errorCode") or "0")
+            _LOGGER.debug(
+                "业务应答 %s：errorCode=%s result=%s notSuccess=%s message=%s",
+                _action_of(url), code, data.get("result"),
+                data.get("notSuccess"), data.get("errorMessage"),
+            )
             if code == "500009" and attempt == 0:
                 self.token = ""
                 self.login()
@@ -536,5 +553,10 @@ class WulingAPI:
             self.get_status()
         # 控车字段里不含密码等敏感信息；VIN 保留便于区分多车账号
         _LOGGER.debug("下发控车指令 %s：%s", path, fields)
-        self._post(const.CONTROL_BASE + path, fields)
+        try:
+            self._post(const.CONTROL_BASE + path, fields)
+        except (WulingError, CannotConnect) as err:
+            # 仅留痕关联到具体动作，异常原样上抛；不自动重试，避免重复开锁/开尾门
+            _LOGGER.debug("控车指令 %s 未成功送达或被拒：%s", path, err)
+            raise
         _LOGGER.debug("控车指令 %s 服务端已受理", path)
