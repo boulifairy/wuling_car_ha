@@ -31,8 +31,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # 默认把本集成日志级别开到 DEBUG：逐实体排查时能看到刷新 / 推送 / 控车全过程。
     # 若日常使用觉得日志太多，可在 configuration.yaml 的 logger 里把
-    # wuling_car_ha 调成 warning，无需改代码。
-    logging.getLogger(const.DOMAIN).setLevel(logging.DEBUG)
+    # custom_components.wuling_car_ha 调成 warning，无需改代码。
+    logging.getLogger(f"custom_components.{const.DOMAIN}").setLevel(logging.DEBUG)
     _LOGGER.debug(
         "初始化集成条目：账号尾号=%s，轮询间隔=%s 秒，MQTT 实时推送=%s",
         api.mobile[-4:], interval, "开启" if enable_mqtt else "关闭",

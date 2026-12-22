@@ -58,11 +58,11 @@ MQTT_KEEPALIVE = 60                 # 心跳秒数
 MQTT_QOS = 1
 
 # 订阅主题模板，{vin} 在连接前替换为车辆 VIN
+# 【排查用】原来订阅的 4 个主题从没收到过消息（2026-12-22 实测），
+# 临时改成订阅本车 VIN 下所有主题（通配符），用 DEBUG 日志观察真实推送主题。
+# 查到真实主题后按实际主题改回精确列表。
 MQTT_TOPIC_TEMPLATES = (
-    "{vin}/prod/sgmw/vehicle/app/status",
-    "{vin}/prod/sgmw/vehicle/control",
-    "{vin}/prod/sgmw/vehicle/car_check_authorize/business",
-    "{vin}/prod/sgmw/vehicle/car_parking_notify/business",
+    "{vin}/#",
 )
 
 # ---------------- 配置项 key ----------------
