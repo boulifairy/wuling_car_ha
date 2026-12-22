@@ -70,7 +70,7 @@ MQTT 通道在集成内自动完成，无需在 HA 里另外配置 MQTT 组件�
    - `{vin}/prod/sgmw/vehicle/control`
    - `{vin}/prod/sgmw/vehicle/car_check_authorize/business`
    - `{vin}/prod/sgmw/vehicle/car_parking_notify/business`
-4. **消息处理**：推送报文可能仍是 `{"sd": "M..."}` 密文，集成先解密再解析；
+4. **消息处理**：车况推送实测是 protobuf 二进制（非 JSON），集成按 protobuf wire 格式兜底解析出字段；
    收到推送后触发一次 REST 刷新，实体状态仍以 REST 解码结果为准。
    自检诊断组另提供「推送条数」「最近推送时间」两条传感器，用于观察 MQTT 推送是否真的到达。
 

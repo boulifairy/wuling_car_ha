@@ -37,6 +37,68 @@ def _parse_broker(url: str) -> tuple[str, int]:
     return host, port
 
 
+def _read_varint(data: bytes, pos: int) -> tuple[int, int]:
+    """读取 protobuf varint；越界或过长时抛出 ValueError。"""
+    value = 0
+    shift = 0
+    while True:
+        if pos >= len(data):
+            raise ValueError("varint 越界")
+        b = data[pos]
+        pos += 1
+        value |= (b & 0x7F) << shift
+        if b < 0x80:
+            return value, pos
+        shift += 7
+        if shift > 63:
+            raise ValueError("varint 过长")
+
+
+def decode_protobuf(data: bytes) -> dict[str, Any]:
+    """无 schema 解析 protobuf wire 格式，返回 {字段号: 值}。
+
+    实测车况推送（{vin}/prod/sgmw/vehicle/app/status）是 protobuf 二进制，
+    不是 JSON：字段 1 是毫秒时间戳，其余字段多为 "0"/"1" 的状态值。
+    这里只把报文解成非空 dict 供上层触发一次 REST 刷新，不猜字段语义，
+    避免按未经确认的 schema 改实体状态。
+    """
+    result: dict[str, Any] = {}
+    pos = 0
+    while pos < len(data):
+        key, pos = _read_varint(data, pos)
+        field_no = key >> 3
+        wire_type = key & 0x07
+        if field_no <= 0:
+            raise ValueError("无效字段号")
+        if wire_type == 0:
+            value, pos = _read_varint(data, pos)
+        elif wire_type == 1:
+            if pos + 8 > len(data):
+                raise ValueError("fixed64 越界")
+            value = data[pos:pos + 8].hex()
+            pos += 8
+        elif wire_type == 2:
+            length, pos = _read_varint(data, pos)
+            if pos + length > len(data):
+                raise ValueError("length 越界")
+            chunk = data[pos:pos + length]
+            pos += length
+            try:
+                chunk_text = chunk.decode("utf-8")
+                value = chunk_text if chunk_text.isprintable() else chunk.hex()
+            except UnicodeDecodeError:
+                value = chunk.hex()
+        elif wire_type == 5:
+            if pos + 4 > len(data):
+                raise ValueError("fixed32 越界")
+            value = data[pos:pos + 4].hex()
+            pos += 4
+        else:
+            raise ValueError(f"不支持的 wire_type={wire_type}")
+        result[str(field_no)] = value
+    return result
+
+
 class WulingMqttClient:
     """MQTT 连接封装。生命周期：`start()` 建立连接，`stop()` 断开并释放线程。"""
 
@@ -151,13 +213,26 @@ class WulingMqttClient:
 
     @staticmethod
     def _parse(raw: bytes) -> dict[str, Any]:
-        """解密 / 解码推送报文，统一返回 dict。无法解析时返回空 dict。"""
+        """解密 / 解码推送报文，统一返回 dict。无法解析时返回空 dict。
+
+        车况推送实测是 protobuf 二进制；先按 JSON / {"sd": 密文} 尝试，
+        解不出来再按 protobuf wire 格式兜底解析，确保推送能触发刷新。
+        """
         text = raw.decode("utf-8", errors="replace").strip()
-        if not text:
-            return {}
-        plain = decrypt_body(text)
-        _LOGGER.debug("报文首字符：%r，明文预览：%s", text[:1], plain[:80])
-        try:
-            return json.loads(plain)
-        except ValueError:
-            return {}
+        if text:
+            try:
+                plain = decrypt_body(text)
+                _LOGGER.debug("报文首字符：%r，明文预览：%s", text[:1], plain[:80])
+                return json.loads(plain)
+            except (ValueError, KeyError, TypeError) as err:
+                _LOGGER.debug("报文不是 JSON 格式，转 protobuf 兜底解析：%s", err)
+        if raw:
+            try:
+                proto = decode_protobuf(raw)
+            except ValueError as err:
+                _LOGGER.debug("protobuf 解析失败：%s", err)
+                return {}
+            if proto:
+                _LOGGER.debug("已按 protobuf 解析出 %d 个字段", len(proto))
+                return proto
+        return {}
