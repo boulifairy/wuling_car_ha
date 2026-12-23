@@ -93,7 +93,9 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
         _LOGGER.debug("推送报文内容：%s", payload)
         self._mqtt_push_count += 1
         self._mqtt_last_push = datetime.now(timezone.utc)
-        self.hass.async_create_task(self.async_request_refresh())
+        # 本回调运行在 paho-mqtt 网络线程里，不能用 hass.async_create_task（非线程安全，
+        # HA 会直接抛 RuntimeError 并杀死 MQTT 线程）；hass.add_job 可从其他线程安全调度。
+        self.hass.add_job(self.async_request_refresh)
 
     # ---------------- 数据拉取 ----------------
 
