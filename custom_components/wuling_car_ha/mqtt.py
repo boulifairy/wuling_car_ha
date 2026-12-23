@@ -205,7 +205,11 @@ class WulingMqttClient:
             _LOGGER.debug("MQTT 报文解析失败 [%s]：%s", topic, err)
             return
         if payload:
-            self._on_push(topic, payload)
+            # 回调异常绝不能冒泡到 paho 的收包线程，否则整个网络循环会退出（不再收推送）。
+            try:
+                self._on_push(topic, payload)
+            except Exception:  # noqa: BLE001 - 保护 paho 网络线程
+                _LOGGER.exception("MQTT 推送回调处理失败 [%s]", topic)
         else:
             _LOGGER.debug("MQTT 报文 [%s] 未能解析为结构化数据", topic)
 
