@@ -14,6 +14,8 @@ MANUFACTURER = "上汽通用五菱"
 DEFAULT_SCAN_INTERVAL = 60          # 主车况轮询间隔（秒）
 SLOW_INTERVAL_MINUTES = 10          # 胎压 / 诊断 / 昨日里程等低频接口刷新周期（分钟）
 PARKED_SCAN_INTERVAL = 3600         # 停车熄火（P 档 + 无钥匙）后的低频轮询间隔（秒）
+PUSH_REFRESH_COOLDOWN = 3           # MQTT 推送触发的刷新合并窗口（秒）：多条推送合并为一次
+PUSH_FOLLOWUP_SECONDS = 5           # 推送后取到的 collect_time 未变时，隔几秒补抓一次
 
 # ---------------- 账号 / 客户端凭据 ----------------
 # 以下为 App 内置的公共客户端标识（非用户个人密钥），已由公开逆向资料交叉确认。

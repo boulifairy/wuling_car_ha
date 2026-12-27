@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from . import const
@@ -56,6 +58,13 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
         # MQTT 推送计数与最近推送时间（内存态，重启后归零；仅用于诊断链路是否在收推送）
         self._mqtt_push_count = 0
         self._mqtt_last_push: datetime | None = None
+        # MQTT 推送触发的刷新：用独立 Debouncer 绕过默认 10 秒合并窗口，
+        # 多条推送在 3 秒内合并成一次；若抓回的 collect_time 未前进，5 秒后再补抓一次。
+        self._push_debouncer = Debouncer(
+            hass, _LOGGER, cooldown=const.PUSH_REFRESH_COOLDOWN,
+            immediate=True, function=self._async_push_refresh,
+        )
+        self._push_followup_unsub: Callable[[], None] | None = None
 
     @property
     def mqtt_push_count(self) -> int:
@@ -82,6 +91,9 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
             self._mqtt = None
 
     async def async_shutdown(self) -> None:
+        if self._push_followup_unsub is not None:
+            self._push_followup_unsub()
+            self._push_followup_unsub = None
         if self._mqtt is not None:
             await self.hass.async_add_executor_job(self._mqtt.stop)
             self._mqtt = None
@@ -95,7 +107,39 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
         self._mqtt_last_push = datetime.now(timezone.utc)
         # 本回调运行在 paho-mqtt 网络线程里，不能用 hass.async_create_task（非线程安全，
         # HA 会直接抛 RuntimeError 并杀死 MQTT 线程）；hass.add_job 可从其他线程安全调度。
-        self.hass.add_job(self.async_request_refresh)
+        self.hass.add_job(self._async_request_push_refresh)
+
+    async def _async_request_push_refresh(self) -> None:
+        """在 HA 事件循环里请求一次推送刷新（经 3 秒合并窗口）。"""
+        await self._push_debouncer.async_call()
+
+    async def _async_push_refresh(self) -> None:
+        """MQTT 推送触发的立即刷新，绕过 DataUpdateCoordinator 默认 10 秒防抖。"""
+        before = (self.data or {}).get("collect_time")
+        await self.async_refresh()
+        after = (self.data or {}).get("collect_time")
+        if before is not None and after == before:
+            # 推送已到但云端 REST 还没写入新数据：隔几秒补抓一次，避免干等下一轮轮询。
+            self._schedule_push_followup()
+
+    @callback
+    def _schedule_push_followup(self) -> None:
+        """安排一次延迟补抓；已有待执行的补抓时重新计时。"""
+        if self._push_followup_unsub is not None:
+            self._push_followup_unsub()
+        _LOGGER.debug(
+            "MQTT 推送后 collect_time 未变，%s 秒后补抓一次",
+            const.PUSH_FOLLOWUP_SECONDS,
+        )
+        self._push_followup_unsub = async_call_later(
+            self.hass, const.PUSH_FOLLOWUP_SECONDS, self._run_push_followup
+        )
+
+    @callback
+    def _run_push_followup(self, _now: datetime) -> None:
+        """执行补抓：只补一次，不循环。"""
+        self._push_followup_unsub = None
+        self.hass.async_create_task(self.async_refresh())
 
     # ---------------- 数据拉取 ----------------
 
