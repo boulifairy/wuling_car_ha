@@ -138,30 +138,29 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except (CannotConnect, WulingError) as err:
             raise UpdateFailed(str(err)) from err
-        self._apply_dynamic_interval(data)
+        self._apply_interval(data)
         return data
 
-    def _apply_dynamic_interval(self, data: dict) -> None:
-        """用车中把轮询加速到 10 秒，锁车且钥匙不在后恢复原始间隔（参考 y5000/wuling）。
+    def _apply_interval(self, data: dict) -> None:
+        """按车辆状态决定轮询间隔。
 
-        判定：door_lock 0=已锁、1=未锁；key_status 无钥匙/已连接/已启动。
-        未锁车或钥匙在场（已连接/已启动）视为用车中。
+        常规：统一使用配置的轮询间隔（默认 60 秒），不再分“用车中”。
+        停车熄火：档位在 P 且钥匙状态为“无钥匙”时，降为 1 小时一次，
+        减少厂家接口调用；期间 MQTT 推送仍会触发即时刷新。
         """
-        door_lock = data.get("door_lock")
+        gear = str(data.get("gear") or "").strip().upper()
         key_status = data.get("key_status")
-        active = (door_lock is not None and door_lock != 0) or (
-            key_status is not None and key_status != "无钥匙"
-        )
+        parked_off = gear.startswith("P") and key_status == "无钥匙"
         target = (
-            timedelta(seconds=const.ACTIVE_SCAN_INTERVAL)
-            if active
+            timedelta(seconds=const.PARKED_SCAN_INTERVAL)
+            if parked_off
             else self._original_interval
         )
         if self.update_interval != target:
             _LOGGER.debug(
-                "动态轮询间隔：%s 秒 → %s 秒（door_lock=%s，key_status=%s，用车中=%s）",
+                "轮询间隔：%s 秒 → %s 秒（gear=%s，key_status=%s，停车熄火=%s）",
                 self.update_interval.total_seconds() if self.update_interval else None,
-                target.total_seconds(), door_lock, key_status, active,
+                target.total_seconds(), gear, key_status, parked_off,
             )
             self.update_interval = target
 
