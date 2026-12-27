@@ -65,6 +65,7 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
             immediate=True, function=self._async_push_refresh,
         )
         self._push_followup_unsub: Callable[[], None] | None = None
+        self._push_followup_attempt = 0
 
     @property
     def mqtt_push_count(self) -> int:
@@ -115,31 +116,59 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_push_refresh(self) -> None:
         """MQTT 推送触发的立即刷新，绕过 DataUpdateCoordinator 默认 10 秒防抖。"""
+        self._cancel_push_followup()
+        self._push_followup_attempt = 0
         before = (self.data or {}).get("collect_time")
         await self.async_refresh()
         after = (self.data or {}).get("collect_time")
         if before is not None and after == before:
-            # 推送已到但云端 REST 还没写入新数据：隔几秒补抓一次，避免干等下一轮轮询。
+            # 推送已到但云端 REST 还没写入新数据：短间隔补抓几次，避免干等下一轮轮询。
             self._schedule_push_followup()
 
     @callback
-    def _schedule_push_followup(self) -> None:
-        """安排一次延迟补抓；已有待执行的补抓时重新计时。"""
+    def _cancel_push_followup(self) -> None:
+        """取消尚未执行的补抓计时器。"""
         if self._push_followup_unsub is not None:
             self._push_followup_unsub()
+            self._push_followup_unsub = None
+
+    @callback
+    def _schedule_push_followup(self) -> None:
+        """按 PUSH_FOLLOWUP_DELAYS 安排下一次补抓；次数用完就停。"""
+        self._cancel_push_followup()
+        delays = const.PUSH_FOLLOWUP_DELAYS
+        if self._push_followup_attempt >= len(delays):
+            _LOGGER.debug(
+                "推送后补抓 %d 次 collect_time 仍未变化，停止补抓，等下次推送/轮询",
+                len(delays),
+            )
+            self._push_followup_attempt = 0
+            return
+        delay = delays[self._push_followup_attempt]
+        self._push_followup_attempt += 1
         _LOGGER.debug(
-            "MQTT 推送后 collect_time 未变，%s 秒后补抓一次",
-            const.PUSH_FOLLOWUP_SECONDS,
+            "MQTT 推送后 collect_time 未变，%s 秒后补抓（第 %d/%d 次）",
+            delay, self._push_followup_attempt, len(delays),
         )
         self._push_followup_unsub = async_call_later(
-            self.hass, const.PUSH_FOLLOWUP_SECONDS, self._run_push_followup
+            self.hass, delay, self._run_push_followup
         )
 
     @callback
     def _run_push_followup(self, _now: datetime) -> None:
-        """执行补抓：只补一次，不循环。"""
+        """执行一次补抓；若 collect_time 仍没变且还有次数，则继续安排下一次。"""
         self._push_followup_unsub = None
-        self.hass.async_create_task(self.async_refresh())
+        self.hass.async_create_task(self._async_push_followup_refresh())
+
+    async def _async_push_followup_refresh(self) -> None:
+        """补抓一次；只有 collect_time 前进或次数用完才结束补抓链。"""
+        before = (self.data or {}).get("collect_time")
+        await self.async_refresh()
+        after = (self.data or {}).get("collect_time")
+        if before is not None and after == before:
+            self._schedule_push_followup()
+        else:
+            self._push_followup_attempt = 0
 
     # ---------------- 数据拉取 ----------------
 
