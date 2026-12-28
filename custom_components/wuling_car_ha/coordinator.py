@@ -55,6 +55,7 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
         self._mqtt: WulingMqttClient | None = None
         self._last_slow = datetime.min
         self._slow: dict[str, Any] = {}
+        self._reverse_since: datetime | None = None
         # MQTT 推送计数与最近推送时间（内存态，重启后归零；仅用于诊断链路是否在收推送）
         self._mqtt_push_count = 0
         self._mqtt_last_push: datetime | None = None
@@ -220,20 +221,34 @@ class WulingCoordinator(DataUpdateCoordinator[dict]):
         常规：统一使用配置的轮询间隔（默认 60 秒），不再分“用车中”。
         停车熄火：档位在 P 且钥匙状态为“无钥匙”时，降为 1 小时一次，
         减少厂家接口调用；期间 MQTT 推送仍会触发即时刷新。
+        挂 R 档：临时每 5 秒查一次、最多 60 秒，尽快发现已挂回 D/P/N，
+        避免倒车语音提醒在车辆前进后还继续响（云端档位回传有延迟）。
         """
+        now = datetime.now(timezone.utc)
         gear = str(data.get("gear") or "").strip().upper()
         key_status = data.get("key_status")
         parked_off = gear.startswith("P") and key_status == "无钥匙"
-        target = (
-            timedelta(seconds=const.PARKED_SCAN_INTERVAL)
-            if parked_off
-            else self._original_interval
-        )
+        reverse_fast = False
+        if gear.startswith("R"):
+            if self._reverse_since is None:
+                self._reverse_since = now
+            reverse_fast = (
+                (now - self._reverse_since).total_seconds()
+                < const.REVERSE_FAST_SECONDS
+            )
+        else:
+            self._reverse_since = None
+        if parked_off:
+            target = timedelta(seconds=const.PARKED_SCAN_INTERVAL)
+        elif reverse_fast:
+            target = timedelta(seconds=const.REVERSE_SCAN_INTERVAL)
+        else:
+            target = self._original_interval
         if self.update_interval != target:
             _LOGGER.debug(
-                "轮询间隔：%s 秒 → %s 秒（gear=%s，key_status=%s，停车熄火=%s）",
+                "轮询间隔：%s 秒 → %s 秒（gear=%s，key_status=%s，停车熄火=%s，倒车加速=%s）",
                 self.update_interval.total_seconds() if self.update_interval else None,
-                target.total_seconds(), gear, key_status, parked_off,
+                target.total_seconds(), gear, key_status, parked_off, reverse_fast,
             )
             self.update_interval = target
 
